@@ -6,10 +6,6 @@
 <title>2Yap</title>
 <meta name="description" content="Rejoins 2Yap, un réseau social pour... Blablater !">
 
-<meta name="description" content="Rejoins 2Yap ! Un réseau social pour">
-<meta property="og:title" content="2Yap">
-<meta property="og:description" content="Rejoins 2Yap ! Un réseau social pour... Blablater !">
-<meta property="og:type" content="website">
 <!-- Favicon -->
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="icon" type="image/png" sizes="512x512" href="favicon.png">
@@ -18,6 +14,11 @@
 <!-- Open Graph (partage sur réseaux sociaux, Discord, WhatsApp...) -->
 <meta property="og:type" content="website">
 <meta property="og:title" content="2Yap">
+<meta="title" content="2Yap">
+<meta ="description" content="Rejoins 2Yap, un réseau social pour... Blablater !">
+<meta ="image" content="https://zomanisaurio.github.io/2yap/og-image.jpg">
+<meta ="url" content="https://zomanisaurio.github.io/2yap">
+  
 <meta property="og:description" content="Rejoins 2Yap, un réseau social pour... Blablater !">
 <meta property="og:image" content="https://zomanisaurio.github.io/2yap/og-image.jpg">
 <meta property="og:url" content="https://zomanisaurio.github.io/2yap">
@@ -30,6 +31,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/8.10.0/firebase-app.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/8.10.0/firebase-auth.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/8.10.0/firebase-firestore.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/8.10.0/firebase-messaging.js"></script>
 <style>
   :root{
     --primary:#4F46E5;
@@ -547,8 +549,16 @@
   .hub-fallback{padding:30px 16px; text-align:center;}
 
   /* GIF PICKER (Giphy) */
+  #replyBanner{display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; background:var(--primary-light); border-radius:10px; margin:6px 14px 0; font-size:12.5px;}
+  #replyBanner.hidden{display:none !important;}
+  #replyBanner span{overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0;}
+  .reply-quote{border-left:3px solid var(--primary); padding:3px 8px; margin:3px 0; font-size:12px; color:var(--text-mute); background:var(--bg); border-radius:6px;}
+  .gif-picker-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; max-height:calc(62vh - 96px); overflow-y:auto; margin-top:6px; align-items:start;}
+  .gif-cell{position:relative; border-radius:12px; overflow:hidden; background:#EEF0F4; min-height:90px;}
+  .gif-cell img{width:100%; height:auto; min-height:90px; object-fit:cover; cursor:pointer; display:block;}
+  .gif-star{position:absolute; top:4px; right:4px; background:rgba(0,0,0,.55); color:#fff; border:none; border-radius:50%; width:24px; height:24px; padding:0; font-size:12px; box-shadow:none;}
   #gifPickerPanel{
-    display:none; max-height:260px; padding:8px 14px; border-top:1px solid var(--border);
+    display:none; max-height:62vh; padding:8px 14px; border-top:1px solid var(--border);
     flex-direction:column; gap:8px;
   }
   #gifPickerPanel.open{display:flex;}
@@ -699,6 +709,7 @@
   <div id="commentsHeader"><span>Commentaires</span><button class="secondary small" id="closeCommentsBtn">✕</button></div>
   <div id="commentsList"><div class="empty">Chargement...</div></div>
   <div id="gifPickerPanel"></div>
+  <div id="replyBanner" class="hidden"></div>
   <div id="commentInputRow">
     <button class="secondary small" id="gifPickerToggleBtn">🎞️</button>
     <input id="commentInput" placeholder="Ajouter un commentaire...">
@@ -1582,6 +1593,8 @@ function openComments(postId){
   playSound('open');
   commentsCurrentPostId = postId;
   replyTargetId = null;
+  replyTarget = null;
+  renderReplyBanner();
   document.getElementById('commentsOverlay').classList.add('open');
   document.getElementById('commentsModal').classList.add('open');
   document.getElementById('gifPickerPanel').classList.remove('open');
@@ -1605,11 +1618,14 @@ function renderCommentNode(cm, replies){
   const wrap = document.createElement('div');
   wrap.className='comment-item';
   const liked = (cm.likes||[]).includes(currentUser.uid);
+  const quote = cm.replyTo
+    ? `<div class="reply-quote">↪ Réponse à <b>${esc(cm.replyTo.pseudo||'')}</b> : « ${esc((cm.replyTo.excerpt||'').slice(0,80))} »</div>` : '';
   wrap.innerHTML = `
     <div class="comment-row">
       <img class="avatar" style="width:28px;height:28px;border-radius:8px;" src="${cm.authorAvatar||fallbackAvatar()}">
       <div class="comment-body" style="flex:1;">
         <b>${esc(cm.authorPseudo)}</b>
+        ${quote}
         ${cm.text? `<div class="comment-text">${mentionHtml(cm.text)}</div>`:''}
         ${cm.gifUrl? `<img class="comment-gif" src="${esc(cm.gifUrl)}">`:''}
         <div class="comment-meta">${timeAgo(cm.createdAt)}</div>
@@ -1618,21 +1634,11 @@ function renderCommentNode(cm, replies){
           <button class="cmt-reply">Répondre</button>
           ${(cm.authorUid===currentUser.uid || isAdmin())? `<button class="cmt-delete">🗑️</button>`:''}
         </div>
-        <div class="reply-input-row" id="replyRow-${cm.id}">
-          <input placeholder="Répondre à ${esc(cm.authorPseudo)}...">
-          <button class="small">Envoyer</button>
-        </div>
       </div>
-    </div>
-  `;
+    </div>`;
   wrap.querySelector('.cmt-like').onclick = ()=> toggleCommentLike(cm.id);
   wrap.querySelector('.cmt-delete')?.addEventListener('click', ()=> deleteComment(cm.id));
-  const replyRow = wrap.querySelector('.reply-input-row');
-  wrap.querySelector('.cmt-reply').onclick = ()=> replyRow.classList.toggle('open');
-  const replyInput = replyRow.querySelector('input');
-  const replySend = ()=> sendCommentText(replyInput.value.trim(), cm.id, replyInput);
-  replyRow.querySelector('button').onclick = replySend;
-  replyInput.addEventListener('keydown', e=>{ if(e.key==='Enter') replySend(); });
+  wrap.querySelector('.cmt-reply').onclick = ()=> setReplyTarget(cm);
   if(replies && replies.length){
     const repliesWrap = document.createElement('div');
     repliesWrap.className='comment-replies';
@@ -1640,6 +1646,191 @@ function renderCommentNode(cm, replies){
     wrap.appendChild(repliesWrap);
   }
   return wrap;
+}
+
+/* ---- Réponse : bandeau "Réponse à … : extrait" au-dessus de la saisie ---- */
+let replyTarget = null; // {id, parentId, pseudo, excerpt, authorUid}
+function setReplyTarget(cm){
+  replyTarget = {
+    id: cm.id, parentId: cm.parentId || cm.id,
+    pseudo: cm.authorPseudo || '', authorUid: cm.authorUid || null,
+    excerpt: (cm.text || (cm.gifUrl ? '[GIF]' : '')).slice(0,80)
+  };
+  renderReplyBanner();
+  document.getElementById('commentInput').focus();
+}
+function clearReplyTarget(){ replyTarget = null; renderReplyBanner(); }
+function renderReplyBanner(){
+  const el = document.getElementById('replyBanner');
+  if(!el) return;
+  if(!replyTarget){ el.classList.add('hidden'); el.innerHTML=''; return; }
+  el.classList.remove('hidden');
+  el.innerHTML = `<span>Réponse à <b>${esc(replyTarget.pseudo)}</b> : « ${esc(replyTarget.excerpt)}${replyTarget.excerpt.length>=80?'…':''} »</span><button class="secondary small" id="replyCancelBtn" type="button">✕</button>`;
+  document.getElementById('replyCancelBtn').onclick = clearReplyTarget;
+}
+
+/* ---- Envoi d'un commentaire (texte, GIF, ou les deux) ---- */
+async function postComment({text, gifUrl}){
+  if(!commentsCurrentPostId || (!text && !gifUrl)) return;
+  playSound('send');
+  const rt = replyTarget;
+  const postId = commentsCurrentPostId;
+  await db.collection('posts').doc(postId).collection('comments').add({
+    authorUid: currentUser.uid, authorPseudo: currentUser.pseudo, authorAvatar: currentUser.avatar||'',
+    text: text||'', gifUrl: gifUrl||'',
+    parentId: rt ? rt.parentId : null,
+    replyTo: rt ? {id: rt.id, pseudo: rt.pseudo, excerpt: rt.excerpt, authorUid: rt.authorUid} : null,
+    likes: [], createdAt: firebase.firestore.FieldValue.serverTimestamp()
+  });
+  replyTarget = null; renderReplyBanner();
+  db.collection('posts').doc(postId).get().then(pd=>{
+    if(!pd.exists) return;
+    const post = pd.data();
+    const link = '#community/'+post.communityId;
+    if(rt && rt.authorUid) createNotification(rt.authorUid, currentUser.pseudo+' a répondu à ton commentaire.', link);
+    else createNotification(post.authorUid, currentUser.pseudo+' a commenté ton post.', link);
+    notifyMentions(text, link);
+  }).catch(()=>{});
+  incrementUserStat(currentUser.uid, 'commentsCount', 1);
+  evaluateBadges(currentUser.uid);
+}
+async function sendComment(){
+  const input = document.getElementById('commentInput');
+  const text = input.value.trim();
+  if(!text) return;
+  input.value = '';
+  await postComment({text});
+}
+// Un GIF choisi envoie le commentaire avec le texte déjà saisi (s'il y en a)
+async function sendCommentGif(gif){
+  const input = document.getElementById('commentInput');
+  const text = input.value.trim();
+  input.value = '';
+  await postComment({text, gifUrl: gif.url});
+}
+
+/* ---- Tenor (API GIF) ---- */
+const KLIPY_API_KEY = 'PUq62C4o8j79TeAzGo1VZgjrTKGYnm1cQemGH6YvFGA976RnvboyTyx2z6dec0mD';
+// Extrait toutes les URLs d'image d'un objet, quel que soit son format de champs
+function collectImageUrls(obj, out = []){
+  if(!obj) return out;
+  if(typeof obj === 'string'){
+    if(/^https?:\/\/.+\.(gif|webp|png|jpe?g)(\?.*)?$/i.test(obj)) out.push(obj);
+    return out;
+  }
+  if(Array.isArray(obj)){ obj.forEach(v=> collectImageUrls(v, out)); return out; }
+  if(typeof obj === 'object'){ Object.values(obj).forEach(v=> collectImageUrls(v, out)); }
+  return out;
+}
+function klipyUrls(item){
+  const urls = collectImageUrls(item);
+  if(!urls.length) return {url:'', preview:''};
+  const big = urls.find(u=> /hd|original|md|gif/i.test(u)) || urls[0];
+  const small = urls.find(u=> /(^|[^a-z])(sm|tiny|xs|preview|thumb|small)([^a-z]|$)/i.test(u)) || big;
+  return {url: big, preview: small};
+}
+// Trouve la liste de résultats, où qu'elle soit dans la réponse
+function findKlipyItems(json){
+  const candidates = [json && json.data && json.data.data, json && json.data && json.data.items, json && json.data, json && json.results, json && json.items];
+  for(const c of candidates){ if(Array.isArray(c)) return c; }
+  return [];
+}
+async function klipyFetch(path, params, signal){
+  const qs = new URLSearchParams({per_page: '24', ...params});
+  const res = await fetch('https://api.klipy.com/api/v1/'+KLIPY_API_KEY+'/gifs/'+path+'?'+qs.toString(), {signal});
+  const json = await res.json().catch(()=> null);
+  console.log('[KLIPY] réponse', res.status, json);
+  if(!res.ok) throw new Error('KLIPY HTTP '+res.status);
+  if(json && json.result === false) throw new Error('KLIPY a refusé la requête');
+  const items = findKlipyItems(json);
+  const list = items.map(it=>{
+    const {url, preview} = klipyUrls(it);
+    return {id: String(it.id || it.slug || url), url, preview, title: it.title || ''};
+  }).filter(g=> g.url);
+  if(items.length && !list.length) throw new Error('réponse reçue mais sans URL d\'image reconnue (voir la console)');
+  return list;
+}
+function favoriteGifs(){ return currentUser.gifFavorites || []; }
+function isFavoriteGif(gif){ return favoriteGifs().some(f=> f.url===gif.url); }
+async function toggleFavoriteGif(gif){
+  const ref = db.collection('users').doc(currentUser.uid);
+  if(isFavoriteGif(gif)){
+    const existing = favoriteGifs().find(f=> f.url===gif.url);
+    await ref.update({gifFavorites: firebase.firestore.FieldValue.arrayRemove(existing)});
+    currentUser.gifFavorites = favoriteGifs().filter(f=> f.url!==gif.url);
+  } else {
+    if(favoriteGifs().length>=60){ toast('Maximum 60 GIFs favoris.'); return; }
+    const fav = {url: gif.url, preview: gif.preview||gif.url, title: gif.title||''};
+    await ref.update({gifFavorites: firebase.firestore.FieldValue.arrayUnion(fav)});
+    currentUser.gifFavorites = [...favoriteGifs(), fav];
+  }
+}
+// Sélecteur de GIF réutilisable : recherche Tenor, grille, favoris (♡ / ❤️). onPick(gif) au clic.
+function renderGifPicker(container, onPick){
+  container.innerHTML = `
+    <div style="display:flex; gap:6px;">
+      <input id="gpQuery" placeholder="Rechercher un GIF...">
+      <button class="secondary small" id="gpFavTab" type="button" title="Favoris">❤️</button>
+    </div>
+    <div class="post-meta" id="gpStatus" style="margin-top:6px;"></div>
+    <div class="gif-picker-grid" id="gpGrid"></div>
+    <div class="post-meta" style="text-align:right; font-size:11px; margin-top:4px;">Propulsé par KLIPY</div>`;
+  const grid = container.querySelector('#gpGrid');
+  const status = container.querySelector('#gpStatus');
+  let showingFavs = false;
+  function draw(list, emptyMsg){
+    grid.innerHTML = '';
+    if(!list.length){ grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">${esc(emptyMsg)}</div>`; return; }
+    list.forEach(gif=>{
+      const cell = document.createElement('div');
+      cell.className = 'gif-cell';
+      cell.innerHTML = `<img src="${esc(gif.preview||gif.url)}" loading="lazy" alt="${esc(gif.title||'GIF')}"><button class="gif-star" type="button">${isFavoriteGif(gif)?'❤️':'♡'}</button>`;
+      cell.querySelector('img').onclick = ()=> onPick(gif);
+      cell.querySelector('.gif-star').onclick = async (e)=>{
+        e.stopPropagation();
+        try{
+          await toggleFavoriteGif(gif);
+          if(showingFavs) draw(favoriteGifs(), 'Aucun favori.');
+          else e.currentTarget.textContent = isFavoriteGif(gif) ? '❤️' : '♡';
+        }catch(err){ toast('Erreur : '+friendlyFirestoreError(err)); }
+      };
+      grid.appendChild(cell);
+    });
+  }
+  let currentController = null;
+  const cache = new Map();
+  async function search(q){
+    const key = q || '__trending__';
+    if(cache.has(key)){ status.textContent=''; draw(cache.get(key), 'Aucun GIF trouvé.'); return; }
+    if(currentController) currentController.abort();
+    currentController = new AbortController();
+    status.textContent = 'Recherche...';
+    try{
+      const list = q ? await klipyFetch('search', {q}, currentController.signal) : await klipyFetch('trending', {}, currentController.signal);
+      cache.set(key, list);
+      status.textContent = '';
+      draw(list, 'Aucun GIF trouvé.');
+    }catch(err){
+      if(err.name === 'AbortError') return;
+      status.textContent = 'Erreur GIF : '+err.message;
+      grid.innerHTML = '';
+    }
+  }
+  let timer = null;
+  container.querySelector('#gpQuery').addEventListener('input', e=>{
+    clearTimeout(timer);
+    timer = setTimeout(()=>{ showingFavs = false; search(e.target.value.trim()); }, 250);
+  });
+  container.querySelector('#gpQuery').addEventListener('keydown', e=>{
+    if(e.key==='Enter'){ clearTimeout(timer); showingFavs = false; search(e.target.value.trim()); }
+  });
+  container.querySelector('#gpFavTab').onclick = ()=>{
+    showingFavs = !showingFavs;
+    status.textContent = '';
+    if(showingFavs) draw(favoriteGifs(), 'Aucun favori. Clique sur ♡ d\'un GIF pour l\'ajouter.');
+    else search(container.querySelector('#gpQuery').value.trim());
+  };
+  search('');
 }
 
 async function toggleCommentLike(commentId){
@@ -1695,75 +1886,11 @@ async function sendCommentText(text, parentId, inputEl){
   incrementUserStat(currentUser.uid, 'commentsCount', 1);
   evaluateBadges(currentUser.uid);
 }
-async function sendComment(){
-  const input = document.getElementById('commentInput');
-  await sendCommentText(input.value.trim(), null, input);
-}
-async function sendCommentGif(url){
-  if(!commentsCurrentPostId) return;
-  playSound('send');
-  await db.collection('posts').doc(commentsCurrentPostId).collection('comments').add({
-    authorUid: currentUser.uid, authorPseudo: currentUser.pseudo, authorAvatar: currentUser.avatar||'',
-    text:'', gifUrl:url, parentId:null,
-    likes:[], createdAt: firebase.firestore.FieldValue.serverTimestamp()
-  });
-  incrementUserStat(currentUser.uid, 'commentsCount', 1);
-  evaluateBadges(currentUser.uid);
-  document.getElementById('gifPickerPanel').classList.remove('open');
-}
-let gifSearchDebounce = null;
-function renderGifSearchUI(panel, onPick){
-  panel.innerHTML = `
-    <div style="display:flex; gap:6px;">
-      <input type="text" id="gifBrowseQuery" placeholder="Rechercher sur Giphy...">
-      <button class="secondary small" id="gifOpenBtn" type="button">🔍</button>
-      <button class="secondary small" id="gifFavTabBtn" type="button">❤️</button>
-    </div>
-    <iframe id="gifBrowseFrame" src="https://giphy.com/trending-gifs" style="width:100%; height:150px; border:1px solid var(--border); border-radius:8px;"></iframe>
-    <div class="post-meta">Clic droit sur un GIF → « Copier l'adresse de l'image », puis colle le lien ici :</div>
-    <div style="display:flex; gap:6px;">
-      <input type="text" id="gifUrlInput" placeholder="Colle l'URL du GIF ici...">
-      <button class="secondary small" id="gifUrlAddBtn" type="button">Envoyer</button>
-    </div>
-    <div class="gif-search-grid" id="gifSearchResults"></div>
-  `;
-  const frame = panel.querySelector('#gifBrowseFrame');
-  const queryInput = panel.querySelector('#gifBrowseQuery');
-  const resultsEl = panel.querySelector('#gifSearchResults');
-  let showingFavs = false;
-  const openSearch = ()=>{
-    const q = queryInput.value.trim();
-    frame.src = q ? 'https://giphy.com/search/'+encodeURIComponent(q) : 'https://giphy.com/trending-gifs';
-  };
-  panel.querySelector('#gifOpenBtn').onclick = openSearch;
-  queryInput.addEventListener('keydown', e=>{ if(e.key==='Enter') openSearch(); });
-  panel.querySelector('#gifUrlAddBtn').onclick = ()=>{
-    const input = panel.querySelector('#gifUrlInput');
-    const url = input.value.trim();
-    if(!url){ toast('Colle une URL de GIF d\'abord.'); return; }
-    input.value = '';
-    onPick(url);
-  };
-  const showFavs = ()=>{
-    showingFavs = !showingFavs;
-    if(!showingFavs){ resultsEl.innerHTML = ''; return; }
-    const favs = currentUser.gifFavorites||[];
-    if(favs.length===0){ resultsEl.innerHTML = '<div class="empty">Aucun favori. Ajoute-en depuis le menu → GIFs.</div>'; return; }
-    resultsEl.innerHTML = '';
-    favs.forEach(g=>{
-      const img = document.createElement('img');
-      img.src = g.preview||g.url; img.loading='lazy'; img.title = g.title||'';
-      img.onclick = ()=> onPick(g.url);
-      resultsEl.appendChild(img);
-    });
-  };
-  panel.querySelector('#gifFavTabBtn').onclick = showFavs;
-}
 document.getElementById('gifPickerToggleBtn').onclick = ()=>{
   const panel = document.getElementById('gifPickerPanel');
   if(panel.classList.contains('open')){ panel.classList.remove('open'); return; }
   panel.classList.add('open');
-  renderGifSearchUI(panel, (url)=>{ sendCommentGif(url); panel.classList.remove('open'); });
+  renderGifPicker(panel, (gif)=>{ panel.classList.remove('open'); sendCommentGif(gif); });
 };
 document.getElementById('closeCommentsBtn').onclick = closeComments;
 document.getElementById('commentsOverlay').onclick = closeComments;
@@ -1931,6 +2058,7 @@ auth.onAuthStateChanged(async user=>{
     currentUser = {uid:user.uid, ...doc.data()};
     await loadAdminStatus();
     dailyYapperBonus();
+    if(typeof Notification!=='undefined' && Notification.permission==='granted') enablePush();
     if(currentUser.accountDeleted){
       await auth.signOut();
       currentUser = null;
@@ -2100,11 +2228,41 @@ document.getElementById('notifBtn').onclick = ()=>{
 document.getElementById('closeNotifBtn').onclick = closeNotifPanel;
 document.getElementById('notifOverlay').onclick = closeNotifPanel;
 
+// Clé publique Web Push : Console Firebase → Paramètres du projet → Cloud Messaging → Certificats Web push
+const VAPID_KEY = 'BEwQO5YbO4886DlkrPfoblAxzp2l_F-fuaDXssum7wWNsAjrlNKoUN54OfJloOi-1RUavy1ZaGzdJ6kxfMsojvA';
+let pushListenerSet = false;
+async function enablePush(){
+  if(!VAPID_KEY){ toast('Push non configuré : ajoute VAPID_KEY dans le fichier.'); return false; }
+  if(typeof firebase.messaging !== 'function' || !firebase.messaging.isSupported() || !('serviceWorker' in navigator)) return false;
+  try{
+    const reg = await navigator.serviceWorker.register('firebase-messaging-sw.js');
+    const messaging = firebase.messaging();
+    const token = await messaging.getToken({vapidKey: VAPID_KEY, serviceWorkerRegistration: reg});
+    if(!token) return false;
+    if(currentUser) await db.collection('users').doc(currentUser.uid).update({
+      fcmTokens: firebase.firestore.FieldValue.arrayUnion(token)
+    });
+    if(!pushListenerSet){
+      pushListenerSet = true;
+      // App ouverte : on affiche la notif dans l'app plutôt que via le navigateur
+      messaging.onMessage(payload=>{ const b = payload.notification && payload.notification.body; if(b) toast(b); });
+    }
+    return true;
+  }catch(e){ console.warn('enablePush', e); return false; }
+}
+// Clic sur une notif système pendant que l'app est ouverte : on navigue vers le lien
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.addEventListener('message', e=>{
+    if(e.data && e.data.type==='navigate' && e.data.link) location.hash = e.data.link;
+  });
+}
+
 document.getElementById('notifPermBtn').onclick = async ()=>{
   if(typeof Notification==='undefined'){ toast('Les notifications ne sont pas supportées par ce navigateur.'); return; }
   const perm = await Notification.requestPermission();
-  if(perm==='granted'){ toast('Notifications activées !'); new Notification('2Yap', {body:'Les notifications sont activées 🎉'}); }
-  else toast('Notifications refusées ou bloquées.');
+  if(perm!=='granted'){ toast('Notifications refusées ou bloquées.'); return; }
+  const ok = await enablePush();
+  toast(ok ? 'Notifications activées sur cet appareil !' : 'Permission accordée, mais le push serveur n\'est pas encore configuré.');
 };
 
 async function createNotification(toUid, text, link){
@@ -2392,13 +2550,8 @@ function renderGifPacks(main){
     <div class="panel">
       <div class="panel-head">🎞️ GIFs</div>
       <div class="panel-body">
-        <div class="post-meta" style="margin-bottom:8px;">Cherche un GIF sur Giphy ci-dessous, clic droit dessus → « Copier l'adresse de l'image », puis colle l'URL (une par ligne) pour l'ajouter à tes favoris.</div>
-        <div style="display:flex; gap:6px; margin-bottom:8px;">
-          <input type="text" id="gpBrowseQuery" placeholder="Rechercher sur Giphy...">
-          <button class="secondary small" id="gpOpenBtn" type="button">🔍</button>
-          <a href="https://giphy.com" target="_blank" rel="noopener" class="secondary small" style="text-decoration:none; display:inline-flex; align-items:center; padding:0 10px; border-radius:8px;">↗</a>
-        </div>
-        <iframe id="gpBrowseFrame" src="https://giphy.com/trending-gifs" style="width:100%; height:220px; border:1px solid var(--border); border-radius:8px;"></iframe>
+        <div class="post-meta" style="margin-bottom:8px;">Cherche un GIF et clique sur ♡ pour l'ajouter à tes favoris.</div>
+        <div id="gpPickerWrap"></div>
         <div class="field" style="margin-top:10px;"><label>Colle une ou plusieurs URLs de GIF (une par ligne)</label><textarea id="gpUrls" placeholder="https://.../un.gif" style="min-height:80px;"></textarea></div>
         <button id="gpAddBtn">Ajouter à mes favoris</button>
         <div id="gpMsg" class="post-meta" style="margin-top:6px;"></div>
@@ -2409,14 +2562,11 @@ function renderGifPacks(main){
       <div class="panel-body" id="gpFavList"><div class="empty">Chargement...</div></div>
     </div>`;
 
-  const frame = document.getElementById('gpBrowseFrame');
-  const queryInput = document.getElementById('gpBrowseQuery');
-  const openSearch = ()=>{
-    const q = queryInput.value.trim();
-    frame.src = q ? 'https://giphy.com/search/'+encodeURIComponent(q) : 'https://giphy.com/trending-gifs';
-  };
-  document.getElementById('gpOpenBtn').onclick = openSearch;
-  queryInput.addEventListener('keydown', e=>{ if(e.key==='Enter') openSearch(); });
+  renderGifPicker(document.getElementById('gpPickerWrap'), (gif)=>{
+    if(isFavoriteGif(gif)){ toast('Déjà dans tes favoris.'); return; }
+    toggleFavoriteGif(gif).then(()=>{ renderGifFavList(); toast('Ajouté aux favoris ❤️'); })
+      .catch(e=> toast('Erreur : '+friendlyFirestoreError(e)));
+  });
 
   document.getElementById('gpAddBtn').onclick = async ()=>{
     const urls = document.getElementById('gpUrls').value.split('\n').map(s=>s.trim()).filter(Boolean);
