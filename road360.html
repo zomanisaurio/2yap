@@ -56,6 +56,7 @@ small.h{display:block;margin-top:14px;font-size:12px;opacity:.75;line-height:1.5
 <div id="logo"><div class="lw"><svg viewBox="0 0 200 200"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00f0ff"/><stop offset="1" stop-color="#ff2fd6"/></linearGradient></defs><g class="rg"><circle cx="100" cy="100" r="88" fill="none" stroke="url(#lg)" stroke-width="7" stroke-linecap="round" stroke-dasharray="500 60"/><polygon points="-13,-15 -13,15 16,0" fill="#ff2fd6" transform="translate(157.5,36.5) rotate(45)"/></g></svg><div class="lt">ROAD</div><div class="l3">360</div><div class="ls">Y'a pas d'ralentir</div></div></div>
 <div id="spl">APPUIE SUR UNE TOUCHE</div><div id="skp">PASSER ▶</div><div id="fade"></div>
 <div id="er" style="position:fixed;left:8px;right:8px;top:8px;z-index:99;background:rgba(120,0,20,.9);color:#fff;font:12px/1.4 monospace;padding:8px;border-radius:8px;display:none;white-space:pre-wrap;max-height:40%;overflow:auto"></div>
+<script src="zgos-capture.js"></script>
 <script>window.addEventListener('error',function(e){var d=document.getElementById('er');d.style.display='block';if(d.textContent.length<900)d.textContent+=(e.message||'erreur')+(e.filename?' ('+e.filename.split('/').pop()+':'+e.lineno+')':'')+'\n'},true)</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>window.THREE||document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"><\/script>')</script>
