@@ -1018,6 +1018,258 @@ function postMatchesQuery(p, q){
   return q.split(/\s+/).filter(Boolean).every(w=> hay.includes(w));
 }
 
+/* ---- Exports admin : bots + giga sauvegarde des posts ---- */
+function tsToIso(ts){
+  try{
+    if(!ts) return null;
+    if(ts.toDate) return ts.toDate().toISOString();
+    if(ts.seconds) return new Date(ts.seconds*1000).toISOString();
+  }catch(e){}
+  return null;
+}
+function downloadTextFile(name, parts, mime){
+  const blob = new Blob(Array.isArray(parts)? parts : [parts], {type: mime || 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=> URL.revokeObjectURL(a.href), 15000);
+}
+function exportDateStamp(){ return new Date().toISOString().slice(0,10); }
+// Transforme un post (ou post programmé) en objet d'export léger : texte, image en base64, médias en lien.
+// Les vidéos / audios enregistrés directement (base64 sans lien) ne sont PAS exportés.
+async function buildExportPost(id, p, col){
+  const out = {
+    postId: id,
+    authorId: p.authorUid || p.botId || '',
+    authorPseudo: p.authorPseudo || p.botPseudo || '',
+    communityId: p.communityId || '',
+    communitySlug: p.communitySlug || '',
+    subSlug: p.subSlug || '',
+    content: p.text || '',
+    createdAt: tsToIso(p.createdAt)
+  };
+  if(p.scheduledFor) out.scheduledFor = tsToIso(p.scheduledFor);
+  if(col==='posts'){
+    out.likes = p.likes || [];
+    out.dislikes = p.dislikes || [];
+    out.comments = [];
+    try{
+      const cs = await db.collection('posts').doc(id).collection('comments').get();
+      cs.forEach(c=>{
+        const cd = c.data();
+        const o = {commentId:c.id, authorId:cd.authorUid||'', authorPseudo:cd.authorPseudo||'', content:cd.text||'', createdAt:tsToIso(cd.createdAt), likes:cd.likes||[]};
+        if(cd.gifUrl) o.gifUrl = cd.gifUrl;
+        if(cd.parentId) o.parentId = cd.parentId;
+        if(cd.replyTo) o.replyTo = cd.replyTo;
+        out.comments.push(o);
+      });
+      out.comments.sort((a,b)=> (a.createdAt||'').localeCompare(b.createdAt||''));
+    }catch(e){ out.commentsError = 'commentaires illisibles'; }
+  }
+  const t = p.mediaType;
+  if(t==='image'){
+    if(p.mediaUrl) out.media = {type:'image', url:p.mediaUrl};
+    else{
+      let b = p.mediaBase64 || '';
+      if(!b && p.mediaChunked && p.mediaChunkCount){
+        try{ b = await loadMediaChunks(col, id, p.mediaChunkCount); }catch(e){ out.mediaSkipped = 'image illisible'; }
+      }
+      if(b) out.media = {type:'image', base64:b};
+    }
+  } else if(t==='video'){
+    if(p.videoType==='youtube' && p.videoId) out.media = {type:'video', url: p.mediaUrl || ('https://www.youtube.com/watch?v='+p.videoId), youtube:true};
+    else if(p.mediaUrl){ out.media = {type:'video', url:p.mediaUrl}; if(p.musicUrl) out.media.musicUrl = p.musicUrl; }
+    else if(p.mediaBase64 || p.mediaChunked) out.mediaSkipped = 'vidéo enregistrée directement (sans lien)';
+  } else if(t==='audio'){
+    if(p.mediaUrl){
+      out.media = {type:'audio', url:p.mediaUrl, title:p.audioTitle||'', artist:p.audioArtist||''};
+      if(p.coverUrl) out.media.coverUrl = p.coverUrl;
+    } else if(p.mediaBase64 || p.mediaChunked) out.mediaSkipped = 'audio enregistré directement (sans lien)';
+  }
+  return out;
+}
+
+// Giga sauvegarde (admins) : tous les posts, lus par paquets de 200, écrits dans un seul fichier JSON texte.
+async function exportAllPostsBackup(btn, statusEl){
+  if(!isAdmin()){ toast('Réservé aux admins.'); return; }
+  const setStatus = t=>{ if(statusEl) statusEl.textContent = t; };
+  btn.disabled = true;
+  const FP = firebase.firestore.FieldPath.documentId();
+  const parts = ['{"format":"2yap-posts-backup","version":1,"exportedAt":'+JSON.stringify(new Date().toISOString())+',"exportedBy":'+JSON.stringify(currentUser.uid)+',"posts":[\n'];
+  let n = 0, skipped = 0, last = null;
+  try{
+    for(;;){
+      let q = db.collection('posts').orderBy(FP).limit(200);
+      if(last) q = q.startAfter(last);
+      const snap = await q.get();
+      if(snap.empty) break;
+      for(const d of snap.docs){
+        const o = await buildExportPost(d.id, d.data(), 'posts');
+        if(o.mediaSkipped) skipped++;
+        parts.push((n? ',\n' : '') + JSON.stringify(o));
+        n++;
+        if(n % 20 === 0) setStatus('⏳ '+n+' posts lus...');
+      }
+      last = snap.docs[snap.docs.length-1];
+      setStatus('⏳ '+n+' posts lus...');
+    }
+    parts.push('\n],"count":'+n+',"mediaSkipped":'+skipped+'}\n');
+    downloadTextFile('2yap-sauvegarde-posts-'+exportDateStamp()+'.json', parts);
+    setStatus('✅ '+n+' posts exportés'+(skipped? ' ('+skipped+' vidéos/audios sans lien non inclus)' : '')+'.');
+    toast('Sauvegarde téléchargée.');
+  }catch(err){
+    console.error(err); setStatus('❌ Erreur : '+friendlyFirestoreError(err));
+  }
+  btn.disabled = false;
+}
+
+// Export de tous les bots (profil + réglages + posts programmés, et en option leurs posts).
+async function exportAllBots(btn, statusEl, includePosts){
+  if(!isAdmin()){ toast('Réservé aux admins.'); return; }
+  const setStatus = t=>{ if(statusEl) statusEl.textContent = t; };
+  btn.disabled = true;
+  try{
+    setStatus('⏳ Lecture des bots...');
+    const snap = await db.collection('users').where('isBot','==',true).get();
+    const bots = [];
+    let postsCount = 0;
+    for(const d of snap.docs){
+      const b = d.data();
+      const bot = {
+        botId: d.id, pseudo: b.pseudo||'', bio: b.bio||'', avatar: b.avatar||'',
+        botFollowable: !!b.botFollowable, botMessageable: !!b.botMessageable, botShowLabel: b.botShowLabel!==false,
+        createdByAdmin: b.createdByAdmin||'', createdAt: tsToIso(b.createdAt),
+        followers: b.followers||[], following: b.following||[]
+      };
+      setStatus('⏳ '+(b.pseudo||d.id)+'...');
+      const sched = await db.collection('scheduledBotPosts').where('botId','==',d.id).get();
+      bot.scheduledPosts = [];
+      for(const sd of sched.docs) bot.scheduledPosts.push(await buildExportPost(sd.id, sd.data(), 'scheduledBotPosts'));
+      if(includePosts){
+        const ps = await db.collection('posts').where('authorUid','==',d.id).get();
+        bot.posts = [];
+        for(const pd of ps.docs){ bot.posts.push(await buildExportPost(pd.id, pd.data(), 'posts')); postsCount++; }
+      }
+      bots.push(bot);
+    }
+    const data = {format:'2yap-bots-export', version:1, exportedAt:new Date().toISOString(), exportedBy:currentUser.uid, count:bots.length, bots};
+    downloadTextFile('2yap-bots-'+exportDateStamp()+'.json', JSON.stringify(data, null, 1));
+    setStatus('✅ '+bots.length+' bot'+(bots.length>1?'s':'')+' exporté'+(bots.length>1?'s':'')+(includePosts? ' avec '+postsCount+' posts':'')+'.');
+    toast('Export des bots téléchargé.');
+  }catch(err){
+    console.error(err); setStatus('❌ Erreur : '+friendlyFirestoreError(err));
+  }
+  btn.disabled = false;
+}
+
+/* ---- Export du compte en .2yapper + pop-up d'urgence (migration 2027) ---- */
+const MIGRATION_2027_DATE = new Date('2027-01-01T00:00:00+01:00');
+function plainify(v){
+  if(v==null) return v;
+  if(typeof v.toDate==='function') return v.toDate().toISOString();
+  if(Array.isArray(v)) return v.map(plainify);
+  if(typeof v==='object'){ const o={}; Object.keys(v).forEach(k=>{ o[k]=plainify(v[k]); }); return o; }
+  return v;
+}
+async function sha256Hex(text){
+  try{
+    if(!(window.crypto && crypto.subtle)) return null;
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+  }catch(e){ return null; }
+}
+// Construit et télécharge le fichier .2yapper du compte connecté. Renvoie true si OK.
+async function exportMyAccount2yapper(btn){
+  if(!currentUser) return false;
+  if(btn) btn.disabled = true;
+  try{
+    const doc = await db.collection('users').doc(currentUser.uid).get();
+    const u = doc.exists ? doc.data() : currentUser;
+    const skip = new Set(['email','banned','banType','isBot']);
+    const preferences = {};
+    Object.keys(u).forEach(k=>{
+      if(skip.has(k) || ['pseudo','bio','avatar','createdAt'].includes(k)) return;
+      preferences[k] = plainify(u[k]);
+    });
+    const account = {
+      uid: currentUser.uid,
+      username: u.pseudo || '',
+      displayName: u.pseudo || '',
+      bio: u.bio || '',
+      avatar: u.avatar || '',
+      role: isAdmin() ? 'Admin' : 'Membre',
+      admin: isAdmin(),
+      createdAt: plainify(u.createdAt) || null,
+      emailHash: u.email ? await sha256Hex(String(u.email).trim().toLowerCase()) : null,
+      preferences
+    };
+    // Empreinte d'intégrité : détecte un fichier corrompu. Une vraie signature anti-falsification
+    // devra être ajoutée côté serveur (Cloudflare Worker) lors de la migration.
+    const hash = await sha256Hex(JSON.stringify(account));
+    const file = {format:'2yapper', version:1, exportedAt:new Date().toISOString(), account, integrity:{alg:'SHA-256', hash}};
+    const safeName = (u.pseudo||'compte').replace(/[^\p{L}\p{N}._-]+/gu,'_').slice(0,40) || 'compte';
+    downloadTextFile(safeName+'.2yapper', JSON.stringify(file, null, 1), 'application/json');
+    try{ await db.collection('users').doc(currentUser.uid).update({yapperExportedAt: firebase.firestore.FieldValue.serverTimestamp()}); }catch(e){ console.warn('yapperExportedAt', e); }
+    currentUser.yapperExportedAt = new Date();
+    try{ localStorage.setItem('2yap_exported_'+currentUser.uid, '1'); }catch(e){}
+    toast('📥 Fichier .2yapper téléchargé. Garde-le précieusement !');
+    if(btn) btn.disabled = false;
+    return true;
+  }catch(err){
+    console.error(err);
+    toast('Erreur d\'export : '+friendlyFirestoreError(err));
+    if(btn) btn.disabled = false;
+    return false;
+  }
+}
+function hasExportedAccount(){
+  if(!currentUser) return true;
+  if(currentUser.yapperExportedAt) return true;
+  try{ return localStorage.getItem('2yap_exported_'+currentUser.uid)==='1'; }catch(e){ return false; }
+}
+function migrationCountdownText(){
+  const ms = MIGRATION_2027_DATE - new Date();
+  if(ms <= 0) return 'La migration 2027 est lancée : exporte ton compte tout de suite.';
+  const h = Math.floor(ms/3600000), d = Math.floor(h/24);
+  if(d>=1) return 'Il te reste environ '+d+' jour'+(d>1?'s':'')+' avant le 1er janvier 2027.';
+  return 'Dernières heures : il reste environ '+Math.max(1,h)+' h avant le 1er janvier 2027 !';
+}
+function maybeShowMigrationPopup(){
+  try{
+    if(!currentUser || currentUser.isBot || hasExportedAccount()) return;
+    if(sessionStorage.getItem('2yap_migr_later')==='1') return;
+  }catch(e){ if(!currentUser || hasExportedAccount()) return; }
+  if(document.getElementById('migrationPopup')) return;
+  const wrap = document.createElement('div');
+  wrap.id = 'migrationPopup';
+  wrap.setAttribute('role','alertdialog'); wrap.setAttribute('aria-modal','true');
+  wrap.style.cssText = 'position:fixed;inset:0;z-index:600;background:rgba(20,22,35,.7);display:flex;align-items:center;justify-content:center;padding:16px;';
+  wrap.innerHTML = `
+    <div style="background:var(--panel,#fff);color:var(--text,#1E2233);border-radius:14px;max-width:440px;width:100%;max-height:92vh;overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.4);border:3px solid #d93025;">
+      <div style="background:#d93025;color:#fff;padding:12px 16px;font-weight:800;font-size:16px;">🚨 URGENT — Migration 2Yap 2027</div>
+      <div style="padding:16px;font-size:14px;line-height:1.5;">
+        <p style="margin:0 0 10px;"><b>Exporte ton compte en fichier <code>.2yapper</code> avant la migration de 2027.</b></p>
+        <p style="margin:0 0 10px;">2Yap passe à un nouveau système de comptes : ton profil sera un fichier que tu gardes, et que tu importeras pour te connecter. <b>Sans ce fichier, tu risques de ne plus pouvoir récupérer ton compte.</b></p>
+        <p style="margin:0 0 10px;color:#d93025;font-weight:700;" id="migrCountdown"></p>
+        <p style="margin:0 0 14px;font-size:12px;opacity:.75;">Garde le fichier en lieu sûr (cloud perso, clé USB…) et ne le partage avec personne : il représente ton compte.</p>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <button id="migrExportBtn" style="font-size:15px;padding:12px;">📥 Exporter mon compte (.2yapper)</button>
+          <button id="migrLaterBtn" class="secondary small" style="align-self:center;">Me le rappeler plus tard</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+  document.getElementById('migrCountdown').textContent = migrationCountdownText();
+  document.getElementById('migrExportBtn').onclick = async e=>{
+    const ok = await exportMyAccount2yapper(e.currentTarget);
+    if(ok) wrap.remove();
+  };
+  document.getElementById('migrLaterBtn').onclick = ()=>{
+    try{ sessionStorage.setItem('2yap_migr_later','1'); }catch(e){}
+    wrap.remove();
+  };
+}
+
 // Traduit une erreur Firestore en message compréhensible — en particulier le quota gratuit
 // (plan Spark) épuisé pour la journée, qui bloque les LECTURES bien avant les écritures.
 function friendlyFirestoreError(err){
@@ -2114,6 +2366,7 @@ auth.onAuthStateChanged(async user=>{
     scheduledBotPostsInterval = setInterval(checkScheduledBotPosts, 60000);
     if(!location.hash) location.hash = '#home';
     router();
+    setTimeout(maybeShowMigrationPopup, 800);
   }else{
     currentUser = null;
     if(scheduledBotPostsInterval){ clearInterval(scheduledBotPostsInterval); scheduledBotPostsInterval = null; }
@@ -2942,6 +3195,14 @@ function renderAccountSettings(main){
       </div>
     </div>
     <div class="panel">
+      <div class="panel-head">📥 Mon compte .2yapper</div>
+      <div class="panel-body">
+        ${isAdmin()? '<div class="post-meta" style="margin-bottom:6px;">👑 <b>Admin</b> : la mention « Admin » sera incluse dans ton fichier.</div>' : ''}
+        <div class="post-meta" style="margin-bottom:8px;">${hasExportedAccount()? '✅ Tu as déjà exporté ton compte. Tu peux en télécharger une copie à jour.' : '🚨 Exporte ton compte avant la migration de 2027, sinon tu risques de ne plus pouvoir le récupérer.'}</div>
+        <button id="acExport2yapper">📥 Exporter mon compte (.2yapper)</button>
+      </div>
+    </div>
+    <div class="panel">
       <div class="panel-head">🔞 Âge</div>
       <div class="panel-body">
         <div class="field" style="flex-direction:row; align-items:flex-start; gap:8px;">
@@ -2958,6 +3219,7 @@ function renderAccountSettings(main){
         <div class="post-meta">${cgu ? 'Conditions acceptées le '+cgu+'.' : 'Date d\'acceptation non enregistrée (compte créé avant l\'ajout de cette case).'}</div>
       </div>
     </div>`;
+  document.getElementById('acExport2yapper').onclick = e=> exportMyAccount2yapper(e.currentTarget);
   document.getElementById('acResetPass').onclick = ()=>
     auth.sendPasswordResetEmail(u.email)
       .then(()=> toast('E-mail de réinitialisation envoyé.'))
@@ -6276,8 +6538,17 @@ function renderAdmin(main){
         </div>
       </div>
     </div>
+    <div class="panel">
+      <div class="panel-head">💾 Giga sauvegarde des posts</div>
+      <div class="panel-body">
+        <div class="post-meta" style="margin-bottom:8px;">Télécharge un seul fichier texte (JSON) avec <b>tous</b> les posts : texte, likes/dislikes, commentaires, images en base64 et médias en lien (YouTube, vidéos et audios avec lien). Les vidéos/audios enregistrés directement sur 2Yap, sans lien, ne sont pas inclus. Peut être long et lourd s'il y a beaucoup d'images.</div>
+        <button id="exportAllPostsBtn">💾 Télécharger la sauvegarde</button>
+        <div id="exportAllPostsMsg" class="post-meta" style="margin-top:8px;"></div>
+      </div>
+    </div>
     <div class="panel"><div class="panel-head">🛡️ Panneau admin — Signalements</div><div class="panel-body" id="adminBody"><div class="empty">Chargement...</div></div></div>`;
   loadAdminListUI();
+  document.getElementById('exportAllPostsBtn').onclick = e=> exportAllPostsBackup(e.currentTarget, document.getElementById('exportAllPostsMsg'));
   document.getElementById('addAdminBtn').onclick = async ()=>{
     const uid = document.getElementById('addAdminUidInput').value.trim();
     if(!uid) return;
@@ -6397,10 +6668,18 @@ function renderBots(main){
     </div>
     <div class="panel">
       <div class="panel-head">Mes bots</div>
-      <div class="panel-body" id="botsList"><div class="empty">Chargement...</div></div>
+      <div class="panel-body">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+          <button class="secondary small" id="exportBotsBtn">📦 Exporter tous les bots</button>
+          <label style="display:flex;gap:6px;align-items:center;font-size:12px;margin:0;"><input type="checkbox" id="exportBotsPosts" checked style="width:auto;"> inclure leurs posts</label>
+        </div>
+        <div id="exportBotsMsg" class="post-meta" style="margin-bottom:8px;"></div>
+        <div id="botsList"><div class="empty">Chargement...</div></div>
+      </div>
     </div>
     <div id="botPostArea"></div>`;
 
+  document.getElementById('exportBotsBtn').onclick = e=> exportAllBots(e.currentTarget, document.getElementById('exportBotsMsg'), document.getElementById('exportBotsPosts').checked);
   document.getElementById('botCreateBtn').onclick = async ()=>{
     const pseudo = document.getElementById('botPseudo').value.trim();
     const msg = document.getElementById('botMsg');
