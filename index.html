@@ -10,11 +10,26 @@
 </style>
 </head>
 <body>
-<iframe
-  src="https://2yap.zomanifrance.workers.dev/"
-  title="2Yap"
+<iframe id="yap" title="2Yap"
   allow="accelerometer; autoplay; camera; clipboard-read; clipboard-write; display-capture; encrypted-media; fullscreen; geolocation; gyroscope; microphone; midi; payment; picture-in-picture; publickey-credentials-get; screen-wake-lock; usb; web-share; xr-spatial-tracking"
-  allowfullscreen
-  referrerpolicy="no-referrer-when-downgrade"></iframe>
+  allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
+<script>
+  var ORIGIN = 'https://2yap.zomanifrance.workers.dev';
+  var frame = document.getElementById('yap');
+  var last = location.hash;
+  frame.src = ORIGIN + '/' + location.hash;
+  window.addEventListener('message', function(e){
+    if(e.origin !== ORIGIN) return;
+    if(!e.data || e.data.type !== '2yap-hash' || typeof e.data.hash !== 'string') return;
+    if(e.data.hash === location.hash) { last = e.data.hash; return; }
+    last = e.data.hash;
+    history.pushState(null, '', e.data.hash || location.pathname);
+  });
+  window.addEventListener('hashchange', function(){
+    if(location.hash === last) return;
+    last = location.hash;
+    if(frame.contentWindow) frame.contentWindow.postMessage({type:'2yap-set-hash', hash: location.hash}, ORIGIN);
+  });
+</script>
 </body>
 </html>
